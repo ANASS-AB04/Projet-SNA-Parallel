@@ -1,0 +1,17 @@
+# Compilation
+projet_parrallel/code/build/
+projet_parrallel/code/src/run
+projet_parrallel/code/chaleur
+*.o
+
+# Python
+__pycache__/
+
+# LaTeX (fichiers auxiliaires)
+*.aux
+*.log
+*.out
+*.toc
+*.synctex.gz
+*.fls
+*.fdb_latexmk
