@@ -8,9 +8,6 @@
 #include <errno.h>
 #include <sys/stat.h>
 
-/* Dossier des résultats : projet_parrallel/resultats/ (à côté de code/). Le Makefile le passe en
-   chemin absolu (-DDOSSIER_RESULTATS=...), pour que ./sequentiel écrive au même endroit quel que
-   soit le dossier courant. Sans le Makefile, chemin relatif à code/. */
 #ifndef DOSSIER_RESULTATS
 #define DOSSIER_RESULTATS "../resultats"
 #endif
@@ -237,8 +234,8 @@ int main(int argc, char **argv)
     pb.Lx=1.0;
     pb.Ly=1.0;
     pb.D=1.0;
-    pb.dt=(argc>3) ? atof(argv[3]) : (stationnaire ? 1.0 : 0.01);
-    double Tf=(argc>4) ? atof(argv[4]) : (stationnaire ? 1000.0 : 8.0);
+    pb.dt=(argc>3) ? atof(argv[3]) : 0.1;
+    double Tf=(argc>4) ? atof(argv[4]) : 10.0;
     if (N<1 || pb.dt<=0.0 || Tf<pb.dt){
         fprintf(stderr, "Paramètres invalides : N >= 1, dt > 0, Tf >= dt\n");
         return 1;
@@ -286,20 +283,23 @@ int main(int argc, char **argv)
         for (int k=0; k<n; k++) u_prec[k]=u[k];
 
     // Fichiers de sortie : DOSSIER_RESULTATS/sequentiel_cas<cas>/
-    //   centre.dat          : « t u(centre) » à chaque pas de temps
+    //   sol_0.dat           : solution finale (tout le champ)
+    //   centre.dat          : cas 3, « t u(centre) » à chaque pas de temps
     //   instant_t<t>.dat    : cas 3, un instantané par unité de temps sur la dernière période
-    //   sol_0.dat           : solution finale
     char dossier[1024], fichier[1100];
     snprintf(dossier, sizeof dossier, "%s/sequentiel_cas%d", DOSSIER_RESULTATS, pb.cas);
     if (creer_dossier(DOSSIER_RESULTATS)!=0 || creer_dossier(dossier)!=0) return 1;
-    snprintf(fichier, sizeof fichier, "%s/centre.dat", dossier);
-    FILE *fp_centre=fopen(fichier, "w");
-    if (fp_centre==NULL){
-        perror(fichier);
-        return 1;
+    FILE *fp_centre=NULL;
+    if (!stationnaire){
+        snprintf(fichier, sizeof fichier, "%s/centre.dat", dossier);
+        fp_centre=fopen(fichier, "w");
+        if (fp_centre==NULL){
+            perror(fichier);
+            return 1;
+        }
+        fprintf(fp_centre, "# t u(x=%g, y=%g)\n", ((pb.Nx+1)/2)*pb.dx, ((pb.Ny+1)/2)*pb.dy);
+        fprintf(fp_centre, "%.6e %.15e\n", 0.0, u[k_centre]);
     }
-    fprintf(fp_centre, "# t u(x=%g, y=%g)\n", ((pb.Nx+1)/2)*pb.dx, ((pb.Ny+1)/2)*pb.dy);
-    fprintf(fp_centre, "%.6e %.15e\n", 0.0, u[k_centre]);
 
     // Boucle en temps (Euler implicite)
     double t=0.0, ecart=0.0, t0=chrono();
@@ -318,7 +318,6 @@ int main(int argc, char **argv)
             return 1;
         }
         it_total+=it;
-        fprintf(fp_centre, "%.6e %.15e\n", t, u[k_centre]);
 
         if (stationnaire){
             ecart=0.0;
@@ -329,6 +328,7 @@ int main(int argc, char **argv)
                 break;
             }
         } else {
+            fprintf(fp_centre, "%.6e %.15e\n", t, u[k_centre]);
             if (pas%freq_affichage==0)
                 printf("t = %6.2f   u(centre) = % .10e   (GC : %d it.)\n", t, u[k_centre], it);
             if (pas==pas_prec)
@@ -339,7 +339,7 @@ int main(int argc, char **argv)
             }
         }
     }
-    fclose(fp_centre);
+    if (fp_centre!=NULL) fclose(fp_centre);
     if (pas>nb_pas) pas=nb_pas;
     double temps=chrono()-t0;
 

@@ -9,7 +9,7 @@ Arborescence (chemins par défaut, indépendants du dossier courant) :
 Fichiers lus dans <resultats>/sequentiel_cas<k>/ :
     sol_0.dat           solution finale, lignes « x y u u_exacte » (bords compris)
     instant_t<t>.dat    cas 3 : instantanés sur la dernière période (même format)
-    centre.dat          « t u(centre) » à chaque pas de temps
+    centre.dat          cas 3 : « t u(centre) » à chaque pas de temps
 
 Figures produites dans <sortie>/ :
     solution_cas1.png, solution_cas2.png   u numérique, u exacte, erreur |u − u_ex|
