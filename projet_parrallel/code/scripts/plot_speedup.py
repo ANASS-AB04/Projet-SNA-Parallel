@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""plot_speedup.py — Courbes de speed-up et d'efficacité à partir du CSV de performance (à écrire).
+"""plot_speedup.py — Courbes de speed-up et d'efficacité à partir du CSV de performance.
 
 Colonnes du CSV (écrites par sorties_bilan_perf, voir src/sorties.h) :
     np,Nx,Ny,recouvrement,alpha,beta,solveur,comm_non_bloquante,dt,nb_pas,
@@ -10,11 +10,9 @@ Définitions (T = t_total, minimum sur les répétitions) :
     E(p)   = S(p) / p               efficacité
     E_f(p) = T(1, N) / T(p, p N)    efficacité en scalabilité faible
 
-Usage prévu :
+Usage :
     python3 scripts/plot_speedup.py resultats/perf.csv --mode forte  --sortie resultats/figures
     python3 scripts/plot_speedup.py resultats/perf.csv --mode faible --sortie resultats/figures
-
-Bibliothèques : csv (ou numpy), argparse, matplotlib.
 """
 
 
@@ -49,8 +47,7 @@ def tracer(resultats, mode, dossier_sortie):
 
 
 def main():
-    """Arguments : chemin du CSV, --mode forte|faible, --sortie <dossier>.
-    Enchaîne lire_csv -> grouper -> speedup_fort ou efficacite_faible -> tracer."""
+    """Arguments : chemin du CSV, --mode forte|faible, --sortie <dossier>."""
     raise NotImplementedError
 
 
