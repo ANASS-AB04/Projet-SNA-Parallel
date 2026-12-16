@@ -1,0 +1,580 @@
+\documentclass[11pt,a4paper]{article}
+
+% --- Langue et polices : pdflatex (babel) ou lualatex/xelatex (polyglossia) ---
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage[T1]{fontenc}
+  \usepackage[french]{babel}
+  \usepackage{lmodern}
+\else
+  \usepackage{fontspec}
+  \usepackage{polyglossia}
+  \setmainlanguage{french}
+\fi
+
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs,array}
+\usepackage{caption,subcaption}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,decorations.pathreplacing,shapes.misc,calc,babel}
+\usepackage[hidelinks]{hyperref}
+
+\newcommand{\jm}[1]{j^{-}_{#1}}   % première ligne locale (recouvrement compris)
+\newcommand{\jp}[1]{j^{+}_{#1}}   % dernière ligne locale (recouvrement compris)
+
+\title{Projet de Programmation CHP -- Calcul parallèle}
+\author{}
+\date{}
+
+\begin{document}
+\maketitle
+
+% =====================================================================================
+%  Partie II -- 3. Implémentation informatique (Schwarz additif)
+% =====================================================================================
+\setcounter{section}{2}
+\section{Implémentation informatique : Schwarz additif}
+\setcounter{subsection}{1}
+
+\subsection{Décomposition du domaine, stratégie de parallélisme et conditions aux bords}
+\label{sec:decomposition}
+
+% -------------------------------------------------------------------------------------
+\subsubsection{Rappel de la discrétisation globale}
+
+Le domaine $\Omega=[0,L_x]\times[0,L_y]$ est discrétisé par une grille cartésienne régulière
+à $N_x\times N_y$ inconnues intérieures :
+\[
+  x_i = i\,\Delta x,\quad \Delta x=\frac{L_x}{N_x+1},\qquad
+  y_j = j\,\Delta y,\quad \Delta y=\frac{L_y}{N_y+1},
+\]
+avec $i=1,\dots,N_x$ et $j=1,\dots,N_y$ pour les inconnues. Les indices $i\in\{0,N_x+1\}$
+et $j\in\{0,N_y+1\}$ désignent les nœuds du bord physique, où la solution est connue. Le bord
+est formé de $\Gamma_0$ (bords bas $y=0$ et haut $y=L_y$, où $u=g$) et de $\Gamma_1$ (bords
+gauche $x=0$ et droit $x=L_x$, où $u=h$).
+
+Avec Euler implicite et les différences finies centrées à 5 points, en notant
+$c_x = D\,\Delta t/\Delta x^2$ et $c_y = D\,\Delta t/\Delta y^2$, l'inconnue
+$u_{i,j}\approx u(x_i,y_j,t^{n+1})$ vérifie
+\begin{equation}
+  (1+2c_x+2c_y)\,u_{i,j} - c_x\,(u_{i-1,j}+u_{i+1,j}) - c_y\,(u_{i,j-1}+u_{i,j+1})
+  = u^{n}_{i,j} + \Delta t\, f(x_i,y_j,t^{n+1}).
+  \label{eq:schema}
+\end{equation}
+Le schéma ne couple un nœud qu'à ses quatre voisins horizontaux et verticaux : il n'y a
+\emph{aucun} couplage diagonal. Cette remarque sera essentielle pour le traitement des coins
+(§\,\ref{sec:coins}).
+
+% -------------------------------------------------------------------------------------
+\subsubsection{Découpage en bandes horizontales et équilibrage de charge}
+
+\paragraph{Choix d'un découpage 1D.}
+Le domaine est découpé en $N_p$ bandes horizontales $\Omega_0,\dots,\Omega_{N_p-1}$
+(une par processus MPI), empilées de bas en haut (figure~\ref{fig:decoupage}). Chaque bande
+contient toutes les colonnes $i=1,\dots,N_x$ et un paquet de lignes consécutives. Ce choix
+présente plusieurs avantages :
+\begin{itemize}
+  \item les inconnues locales sont rangées ligne par ligne,
+        $k = (j-\jm{p})\,N_x + (i-1)$, donc une ligne de la grille est un bloc de $N_x$ réels
+        \emph{contigus} en mémoire : on l'envoie directement depuis le vecteur solution,
+        sans copie dans un tampon ni type dérivé MPI ;
+  \item chaque sous-domaine a au plus deux voisins (en bas et en haut) ;
+  \item chaque interface traverse tout le domaine, de $x=0$ à $x=L_x$ : il n'existe pas de
+        point de croisement entre plusieurs interfaces (§\,\ref{sec:coins}).
+\end{itemize}
+Ce découpage a un défaut : la taille d'une interface vaut toujours $N_x$, quel que soit $N_p$.
+Le volume communiqué par processus ($2N_x$ réels par itération de Schwarz) reste donc constant
+alors que le travail local ($\approx N_xN_y/N_p$) diminue : le rapport communication/calcul
+croît linéairement avec $N_p$. Un découpage 2D en $P_x\times P_y$ blocs réduirait les interfaces
+à $\approx 2(N_x/P_x+N_y/P_y)$, au prix de quatre voisins, de colonnes non contiguës
+(\texttt{MPI\_Type\_vector}) et de points de croisement. Pour les nombres de processus visés,
+le découpage en bandes reste le plus simple et le plus efficace ; il impose
+$N_p \le N_y/3$ (au moins trois lignes par bande).
+
+\paragraph{Équilibrage de charge.}
+Toutes les lignes ont le même coût ($N_x$ inconnues, même stencil). On répartit donc les
+$N_y$ lignes de façon équilibrée (fonction \texttt{charge}) : avec $q=\lfloor N_y/N_p\rfloor$ et
+$s = N_y \bmod N_p$, le processus $p$ possède les lignes $[a_p,b_p]$ avec
+\[
+  a_p = p\,q + \min(p,s) + 1,\qquad
+  b_p = a_p + q - 1 + \mathbf{1}_{\{p<s\}} .
+\]
+Les $s$ premiers processus ont une ligne de plus que les autres : l'écart de charge est
+au plus d'une ligne, soit $N_x$ inconnues. Par exemple, $N_y=10$ et $N_p=3$ donnent
+$[1,4]$, $[5,7]$ et $[8,10]$. Ces lignes « propres » forment une partition \emph{sans}
+recouvrement de $\{1,\dots,N_y\}$ ; elles servent aux sorties et aux normes globales, pour que
+chaque point ne soit compté qu'une seule fois.
+
+\paragraph{Topologie MPI.}
+Les processus sont organisés en une topologie cartésienne 1D non périodique
+(\texttt{MPI\_Cart\_create}). \texttt{MPI\_Cart\_shift} fournit le voisin du bas ($p-1$) et celui
+du haut ($p+1$). Au bord physique, il renvoie \texttt{MPI\_PROC\_NULL}. Un envoi ou une
+réception vers \texttt{MPI\_PROC\_NULL} ne fait rien, donc tous les processus exécutent
+exactement le même code d'échange, sans cas particulier pour $p=0$ ou $p=N_p-1$.
+
+% -------------------------------------------------------------------------------------
+\subsubsection{Recouvrement et lignes fantômes}
+\label{sec:recouvrement}
+
+\paragraph{Construction.}
+Le recouvrement est fixé par un entier $r\ge 0$ : le nombre de lignes d'inconnues communes à
+deux sous-domaines voisins. Chaque bande est étendue de $\lfloor r/2\rfloor$ lignes vers le bas
+(si elle a un voisin en bas) et de $\lceil r/2\rceil$ lignes vers le haut (si elle a un voisin
+en haut) :
+\[
+  \jm{p} = a_p - \lfloor r/2\rfloor\,\mathbf{1}_{\{p>0\}},\qquad
+  \jp{p} = b_p + \lceil r/2\rceil\,\mathbf{1}_{\{p<N_p-1\}},\qquad
+  n_p = \jp{p}-\jm{p}+1 .
+\]
+Le processus $p$ porte donc $N_x\,n_p$ inconnues, de $\jm{p}$ à $\jp{p}$
+(\texttt{j\_debut}, \texttt{j\_fin}, \texttt{ny\_loc} dans le code). Comme $a_{p+1}=b_p+1$,
+deux voisins ont en commun les lignes $\jm{p+1}=b_p+1-\lfloor r/2\rfloor$ à
+$\jp{p}=b_p+\lceil r/2\rceil$, soit exactement
+$\lceil r/2\rceil + \lfloor r/2\rfloor = r$ lignes. Sur l'exemple $N_y=10$, $N_p=3$, $r=2$, les
+sous-domaines sont $[1,5]$, $[4,8]$ et $[7,10]$ (figure~\ref{fig:decoupage}).
+
+\paragraph{Lignes fantômes.}
+Les lignes $\jm{p}-1$ et $\jp{p}+1$, situées juste à l'extérieur de $\Omega_p$, sont les
+\emph{lignes fantômes}. Elles ne sont pas des inconnues de $\Omega_p$ et ne sont pas stockées
+dans le vecteur solution. Leurs $N_x$ valeurs utiles (colonnes $i=1,\dots,N_x$) sont rangées
+dans deux tableaux \texttt{bord\_bas} et \texttt{bord\_haut}. Elles portent, selon le côté :
+\begin{itemize}
+  \item la donnée $g$ si le côté est un bord réel ($p=0$ en bas, $p=N_p-1$ en haut) ;
+  \item la donnée de transmission envoyée par le voisin si le côté est une interface
+        artificielle.
+\end{itemize}
+On note $\Gamma_{p,p+1}$ (resp.\ $\Gamma_{p,p-1}$) le bord artificiel supérieur (resp.\
+inférieur) de $\Omega_p$, c'est-à-dire la droite $y=y_{\jp{p}+1}$ (resp.\ $y=y_{\jm{p}-1}$).
+
+\paragraph{Correspondance des lignes échangées.}
+La ligne fantôme supérieure de $\Omega_p$ est la ligne globale
+$\jp{p}+1=b_p+\lceil r/2\rceil+1$. C'est la ligne locale
+$\jp{p}+1-\jm{p+1}=r$ de $\Omega_{p+1}$. Symétriquement, la ligne fantôme inférieure de
+$\Omega_{p+1}$ est la ligne locale $n_p-1-r$ de $\Omega_p$ (lignes locales numérotées à partir
+de $0$). Pour une transmission de Dirichlet, chaque processus envoie donc :
+\begin{itemize}
+  \item vers le bas, sa ligne locale $r$, c'est-à-dire le bloc contigu \texttt{\&u[r*nx]} ;
+  \item vers le haut, sa ligne locale $n_p-1-r$, c'est-à-dire \texttt{\&u[(ny\_loc-1-r)*nx]}.
+\end{itemize}
+Ces deux lignes sont des inconnues \emph{intérieures} du voisin, et non ses propres lignes
+fantômes : l'information se propage d'une itération à l'autre à travers le recouvrement.
+
+\paragraph{Largeur du recouvrement.}
+Les deux bords artificiels qui délimitent la zone commune à $\Omega_p$ et $\Omega_{p+1}$
+sont $\Gamma_{p+1,p}$ (en $y_{\jm{p+1}-1}$) et $\Gamma_{p,p+1}$ (en $y_{\jp{p}+1}$). Ils sont
+séparés de $(\jp{p}+1)-(\jm{p+1}-1)=r+1$ lignes : la largeur physique du recouvrement vaut
+$\delta=(r+1)\,\Delta y$. Le cas $r=0$ donne $\delta=\Delta y$ : la ligne fantôme de chaque
+sous-domaine est la première ligne de son voisin. La méthode se réduit alors à un Jacobi par
+blocs sur le système global, valable avec une transmission de Dirichlet mais lent à
+converger. On attend une convergence d'autant plus rapide que $\delta$ est grand, au prix de
+$(N_p-1)\,r\,N_x$ inconnues calculées en double.
+
+\paragraph{Contraintes.}
+Le code vérifie que $n_p\ge 3$ et que $r$ est strictement inférieur au nombre de lignes propres
+du plus petit sous-domaine. Ainsi, un sous-domaine ne recouvre que ses voisins directs, et les
+lignes envoyées existent bien chez l'émetteur. En transmission de Robin, il faut de plus
+$r\ge 2$ (§\,\ref{sec:fictifs}).
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=0.62cm,y=0.5cm,
+  inc/.style={circle,fill=black,inner sep=0pt,minimum size=3.6pt},
+  gam0/.style={rectangle,fill=blue!70!black,inner sep=0pt,minimum size=4.4pt},
+  gam1/.style={rectangle,fill=red!75!black,inner sep=0pt,minimum size=4.4pt},
+  coin/.style={cross out,draw=gray!80!black,thick,inner sep=0pt,minimum size=5pt},
+  fant/.style={circle,draw=black,fill=white,thick,inner sep=0pt,minimum size=5pt},
+  envoi/.style={-{Stealth[length=5pt]},thick,shorten <=3pt,shorten >=3pt},
+]
+  % --- bandes (recouvrement = superposition des couleurs)
+  \begin{scope}[fill opacity=0.20]
+    \fill[blue]            (0,0.6) rectangle (7,5.4);
+    \fill[orange]          (0,3.6) rectangle (7,8.4);
+    \fill[green!60!black]  (0,6.6) rectangle (7,10.4);
+  \end{scope}
+  \draw[thick] (0,0) rectangle (7,11);
+
+  % --- nœuds de la grille globale (Nx = 6, Ny = 10)
+  \foreach \i in {1,...,6} \foreach \j in {1,...,10} \node[inc] at (\i,\j) {};
+  \foreach \i in {1,...,6} { \node[gam0] at (\i,0) {}; \node[gam0] at (\i,11) {}; }
+  \foreach \j in {1,...,10} { \node[gam1] at (0,\j) {}; \node[gam1] at (7,\j) {}; }
+  \foreach \c in {(0,0),(7,0),(0,11),(7,11)} \node[coin] at \c {};
+
+  % --- indices
+  \foreach \j in {0,...,11} \node[left,font=\scriptsize] at (-0.2,\j) {$\j$};
+  \node[font=\scriptsize] at (-0.55,11.9) {$j$};
+  \foreach \i in {0,...,7} \node[font=\scriptsize] at (\i,-0.7) {$\i$};
+  \node[font=\scriptsize] at (7.6,-0.7) {$i$};
+
+  % --- bords physiques
+  \node[font=\small,blue!70!black] at (3.5,-1.55) {$\Gamma_0$ : $u=g$};
+  \node[font=\small,blue!70!black] at (3.5,11.8) {$\Gamma_0$ : $u=g$};
+  \node[font=\small,red!75!black,rotate=90] at (-1.05,5.5) {$\Gamma_1$ : $u=h$};
+  \node[font=\small,red!75!black,rotate=-90] at (7.85,5.5) {$\Gamma_1$ : $u=h$};
+
+  % --- étendue des sous-domaines (recouvrement compris)
+  \draw[decorate,decoration={brace,amplitude=4pt},thick,blue!70!black]
+        (-1.75,0.7) -- (-1.75,5.3) node[midway,left=5pt] {$\Omega_0$};
+  \draw[decorate,decoration={brace,amplitude=4pt},thick,orange!80!black]
+        (-2.9,3.7) -- (-2.9,8.3) node[midway,left=5pt] {$\Omega_1$};
+  \draw[decorate,decoration={brace,amplitude=4pt},thick,green!50!black]
+        (-1.75,6.7) -- (-1.75,10.3) node[midway,left=5pt] {$\Omega_2$};
+
+  % --- zones de recouvrement
+  \draw[decorate,decoration={brace,amplitude=3pt},thick]
+        (8.6,5.3) -- (8.6,3.7) node[midway,right=4pt,font=\small] {$r=2$};
+  \draw[decorate,decoration={brace,amplitude=3pt},thick]
+        (8.6,8.3) -- (8.6,6.7) node[midway,right=4pt,font=\small] {$r=2$};
+
+  % --- vue par processus : lignes locales, lignes fantômes, échanges
+  \def\Xa{11.6} \def\Xb{13.4} \def\Xc{15.2}
+  \node[font=\small,align=center] at (\Xa,12.1) {rang 0};
+  \node[font=\small,align=center] at (\Xb,12.1) {rang 1};
+  \node[font=\small,align=center] at (\Xc,12.1) {rang 2};
+  % lignes propres (fond gris)
+  \fill[gray!25,rounded corners=2pt] (\Xa-0.35,0.6) rectangle (\Xa+0.35,4.4);
+  \fill[gray!25,rounded corners=2pt] (\Xb-0.35,4.6) rectangle (\Xb+0.35,7.4);
+  \fill[gray!25,rounded corners=2pt] (\Xc-0.35,7.6) rectangle (\Xc+0.35,10.4);
+  % rang 0 : lignes 1..5, bas = Γ0, haut = fantôme 6
+  \foreach \j in {1,...,5} \node[inc,fill=blue!70!black] at (\Xa,\j) {};
+  \node[gam0] at (\Xa,0) {};  \node[fant] at (\Xa,6) {};
+  % rang 1 : lignes 4..8, fantômes 3 et 9
+  \foreach \j in {4,...,8} \node[inc,fill=orange!80!black] at (\Xb,\j) {};
+  \node[fant] at (\Xb,3) {};  \node[fant] at (\Xb,9) {};
+  % rang 2 : lignes 7..10, bas = fantôme 6, haut = Γ0
+  \foreach \j in {7,...,10} \node[inc,fill=green!50!black] at (\Xc,\j) {};
+  \node[fant] at (\Xc,6) {};  \node[gam0] at (\Xc,11) {};
+  % échanges (Dirichlet) : ligne locale r vers le bas, ligne locale n_p-1-r vers le haut
+  \draw[envoi] (\Xb,6) -- (\Xa,6);
+  \draw[envoi] (\Xb,6) -- (\Xc,6);
+  \draw[envoi] (\Xa,3) -- (\Xb,3);
+  \draw[envoi] (\Xc,9) -- (\Xb,9);
+
+  % --- légende
+  \begin{scope}[shift={(-2.6,-3.0)},font=\footnotesize]
+    \node[inc] at (0,0) {};   \node[right] at (0.2,0) {inconnue};
+    \node[gam0] at (3.2,0) {}; \node[right] at (3.4,0) {nœud de $\Gamma_0$ (donnée $g$)};
+    \node[gam1] at (9.6,0) {}; \node[right] at (9.8,0) {nœud de $\Gamma_1$ (donnée $h$)};
+    \node[coin] at (0,-1.1) {}; \node[right] at (0.2,-1.1) {coin de $\Omega$ (jamais utilisé)};
+    \node[fant] at (7.0,-1.1) {}; \node[right] at (7.2,-1.1) {ligne fantôme};
+    \fill[gray!25,rounded corners=2pt] (11.3,-1.5) rectangle (11.9,-0.7);
+    \node[right] at (12.0,-1.1) {lignes propres};
+    \draw[envoi,shorten <=0pt,shorten >=0pt] (16.0,-1.1) -- (17.0,-1.1);
+    \node[right] at (17.0,-1.1) {envoi};
+  \end{scope}
+\end{tikzpicture}
+\caption{Découpage en bandes pour $N_x=6$, $N_y=10$, $N_p=3$ et $r=2$. À gauche, la grille
+globale : les bandes colorées sont les sous-domaines (recouvrement compris), et les zones de
+couleur mêlée sont les recouvrements. À droite, les lignes vues par chaque processus :
+lignes locales $[\jm{p},\jp{p}]$, lignes propres $[a_p,b_p]$ (fond gris) et lignes fantômes.
+Les flèches montrent les échanges en transmission de Dirichlet : le rang $1$ envoie sa ligne
+locale $r=2$ (ligne globale $6$) aux rangs $0$ et $2$, qui l'utilisent comme ligne fantôme.
+Le rang $0$ envoie sa ligne globale $3$ et le rang $2$ sa ligne globale $9$ au rang $1$.}
+\label{fig:decoupage}
+\end{figure}
+
+% -------------------------------------------------------------------------------------
+\subsubsection{Problème local résolu par chaque processus}
+
+À chaque pas de temps $t^{n+1}$ et à chaque itération de Schwarz $k$, le processus $p$
+calcule $u_p^{k+1}$, défini sur les nœuds $(i,j)$, $1\le i\le N_x$, $\jm{p}\le j\le\jp{p}$, en
+résolvant
+\begin{equation}
+\left\{
+\begin{aligned}
+  &(1+2c_x+2c_y)\,u_{i,j} - c_x(u_{i-1,j}+u_{i+1,j}) - c_y(u_{i,j-1}+u_{i,j+1})
+     = u^n_{i,j} + \Delta t\,f^{n+1}_{i,j} && \text{dans } \Omega_p,\\
+  &u_{0,j}=h(0,y_j,t^{n+1}),\quad u_{N_x+1,j}=h(L_x,y_j,t^{n+1}) && \text{sur } \Gamma_1\cap\partial\Omega_p,\\
+  &u_{i,0}=g(x_i,0,t^{n+1})\ \ (p=0),\quad u_{i,N_y+1}=g(x_i,L_y,t^{n+1})\ \ (p=N_p-1)
+     && \text{sur } \Gamma_0\cap\partial\Omega_p,\\
+  &\mathcal{B}\,u_p^{k+1} = \mathcal{B}\,u_{p\pm1}^{k} && \text{sur } \Gamma_{p,p\pm1},
+\end{aligned}
+\right.
+\label{eq:local}
+\end{equation}
+où $\mathcal{B}$ est l'opérateur de transmission : l'identité (Dirichlet) ou
+$\alpha\,\partial_n+\beta$ (Robin, $n$ normale sortante à $\Omega_p$). La dernière condition
+utilise l'itéré $k$ des voisins : tous les sous-domaines résolvent leur problème \emph{en même
+temps}, ce qui fait de la méthode un Schwarz \emph{additif}. Dans la méthode alternée
+(multiplicative) du TP, au contraire, le domaine~2 attendait la solution du domaine~1.
+
+Les valeurs extérieures à $\Omega_p$ (bords réels et lignes fantômes) sont connues pendant la
+résolution locale : on les passe au second membre. Le système local s'écrit
+$A_p\,u_p^{k+1}=b_p$. $A_p$ est pentadiagonale de taille $N_x n_p$ et n'agit que sur les
+inconnues locales ; elle n'est jamais stockée (produit matrice-vecteur « sans matrice »).
+Pour le nœud $(i,j)$ d'indice local $k$, le second membre vaut
+\begin{equation}
+\begin{aligned}
+  b_k = u^n_k + \Delta t\,f(x_i,y_j,t^{n+1})
+  &+ c_x\,h(0,y_j,t^{n+1})\,\mathbf{1}_{\{i=1\}}
+   + c_x\,h(L_x,y_j,t^{n+1})\,\mathbf{1}_{\{i=N_x\}}\\
+  &+ c_y\,\texttt{bord\_bas}_i\,\mathbf{1}_{\{j=\jm{p}\}}
+   + c_y\,\texttt{bord\_haut}_i\,\mathbf{1}_{\{j=\jp{p}\}} .
+\end{aligned}
+  \label{eq:smb}
+\end{equation}
+La même formule sert pour tous les types de bord : seul le contenu de \texttt{bord\_bas} et
+\texttt{bord\_haut} change (tableau~\ref{tab:bords}). Les paragraphes suivants détaillent
+chaque cas.
+
+% -------------------------------------------------------------------------------------
+\subsubsection{Conditions aux bords d'un sous-domaine}
+\label{sec:bords}
+
+\begin{table}[htbp]
+\centering\small
+\renewcommand{\arraystretch}{1.25}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}l l l l@{}}
+\toprule
+Côté de $\Omega_p$ & Nature & Donnée & Prise en compte \\
+\midrule
+gauche, droit (tout $p$) & réel ($\Gamma_1$) & $h(\cdot,y_j,t^{n+1})$
+  & $+c_x h$ dans $b$ ($i=1$, $i=N_x$) \\
+bas, $p=0$ & réel ($\Gamma_0$) & $g(x_i,0,t^{n+1})$ & \texttt{bord\_bas}, $+c_y g$ \\
+haut, $p=N_p-1$ & réel ($\Gamma_0$) & $g(x_i,L_y,t^{n+1})$ & \texttt{bord\_haut}, $+c_y g$ \\
+bas, $p>0$ & fictif & Dirichlet : $u^{(p-1),k}_{i,\jm{p}-1}$ & \texttt{bord\_bas}, $+c_y\,u^{(p-1),k}$ \\
+           &        & Robin : $\tfrac{2\Delta y}{\alpha}R_i$ & \texttt{bord\_bas} + ligne $\jm{p}$ modifiée \\
+haut, $p<N_p-1$ & fictif & Dirichlet : $u^{(p+1),k}_{i,\jp{p}+1}$ & \texttt{bord\_haut}, $+c_y\,u^{(p+1),k}$ \\
+                &        & Robin : $\tfrac{2\Delta y}{\alpha}R_i$ & \texttt{bord\_haut} + ligne $\jp{p}$ modifiée \\
+\bottomrule
+\end{tabular}
+\caption{Conditions aux bords du sous-domaine $\Omega_p$. Les bords réels sont mis à jour une
+fois par pas de temps ; les bords fictifs le sont à chaque itération de Schwarz.}
+\label{tab:bords}
+\end{table}
+
+\paragraph{a) Bords réels.}
+Ce sont les morceaux de $\partial\Omega$ qui appartiennent à $\partial\Omega_p$.
+\begin{itemize}
+  \item \emph{Bords gauche et droit} ($\Gamma_1$, $u=h$). Comme les bandes sont horizontales,
+        \emph{tous} les sous-domaines touchent $x=0$ et $x=L_x$, sur leurs lignes
+        $\jm{p}$ à $\jp{p}$ (recouvrement compris). Pour $i=1$ (resp.\ $i=N_x$), le voisin
+        $u_{0,j}$ (resp.\ $u_{N_x+1,j}$) vaut $h(0,y_j,t^{n+1})$ (resp.\
+        $h(L_x,y_j,t^{n+1})$) et passe au second membre avec le coefficient $c_x$. Ces valeurs
+        sont calculées directement dans le second membre~\eqref{eq:smb}, sans tableau
+        intermédiaire. Deux sous-domaines voisins évaluent la même fonction $h$ aux mêmes
+        points sur leurs lignes communes : les données réelles sont cohérentes dans le
+        recouvrement.
+  \item \emph{Bords bas et haut} ($\Gamma_0$, $u=g$). Seul $\Omega_0$ touche $y=0$ et seul
+        $\Omega_{N_p-1}$ touche $y=L_y$. Au début de chaque pas de temps, la fonction
+        \texttt{probleme\_bords\_physiques} remplit \texttt{bord\_bas} avec $g(x_i,0,t^{n+1})$
+        si \texttt{voisin\_bas} vaut \texttt{MPI\_PROC\_NULL}, et \texttt{bord\_haut} avec
+        $g(x_i,L_y,t^{n+1})$ si \texttt{voisin\_haut} vaut \texttt{MPI\_PROC\_NULL}. La
+        réception depuis \texttt{MPI\_PROC\_NULL} ne modifie pas le tampon : les valeurs de
+        $g$ restent en place pendant toutes les itérations de Schwarz du pas de temps.
+\end{itemize}
+Avec $N_p=1$, les quatre côtés sont réels et on retrouve exactement le problème séquentiel.
+Tant que tous les bords sont de type Dirichlet (réels ou fictifs), $A_p$ est symétrique
+définie positive et à diagonale strictement dominante grâce au terme $1$ issu de la dérivée
+en temps. Le système local se résout alors par le gradient conjugué.
+
+\paragraph{b) Bords fictifs (interfaces artificielles).}
+\label{sec:fictifs}
+Ce sont les côtés $\Gamma_{p,p-1}$ (si $p>0$) et $\Gamma_{p,p+1}$ (si $p<N_p-1$). Ils n'ont aucune
+existence physique : leur donnée vient du voisin et change à chaque itération de Schwarz.
+
+\emph{Transmission de Dirichlet} ($\alpha=0$, $\beta=1$). On impose
+$u^{k+1}_{i,\jp{p}+1}=u^{(p+1),k}_{i,\jp{p}+1}$ sur la ligne fantôme supérieure, et
+symétriquement en bas. Le voisin envoie la ligne correspondante (ligne locale $r$ ou
+$n_{p}-1-r$, §\,\ref{sec:recouvrement}). Elle est reçue dans \texttt{bord\_haut} (ou
+\texttt{bord\_bas}) et contribue au second membre par $+c_y\,u^{(p\pm1),k}_{i,\cdot}$.
+L'opérateur $A_p$ n'est pas modifié : il reste symétrique défini positif. Ce mode
+fonctionne pour tout $r\ge 0$.
+
+\emph{Transmission de Robin} ($\alpha\neq 0$). On impose
+$\alpha\,\partial_n u_p+\beta u_p=\alpha\,\partial_n u_{p\pm1}^{k}+\beta u_{p\pm1}^{k}$. La
+condition porte sur la \emph{dernière ligne d'inconnues} $J=\jp{p}$ (côté haut, normale
+sortante $+y$). Elle est discrétisée par une différence centrée, qui fait intervenir le nœud
+fantôme $J+1$ :
+\begin{equation}
+  \alpha\,\frac{u_{i,J+1}-u_{i,J-1}}{2\Delta y}+\beta\,u_{i,J} = R_i
+  \quad\Longrightarrow\quad
+  u_{i,J+1} = u_{i,J-1} + \frac{2\Delta y}{\alpha}\,\bigl(R_i-\beta\,u_{i,J}\bigr).
+  \label{eq:robin}
+\end{equation}
+On élimine $u_{i,J+1}$ en reportant~\eqref{eq:robin} dans~\eqref{eq:schema}. La ligne $J$
+devient
+\begin{equation}
+  \Bigl(1+2c_x+2c_y+2c_y\frac{\beta\,\Delta y}{\alpha}\Bigr)u_{i,J}
+  - c_x\,(u_{i-1,J}+u_{i+1,J}) - 2c_y\,u_{i,J-1}
+  = u^n_{i,J}+\Delta t\,f^{n+1}_{i,J} + c_y\,\frac{2\Delta y}{\alpha}\,R_i .
+  \label{eq:ligne-robin}
+\end{equation}
+Côté bas (ligne $J=\jm{p}$, normale sortante $-y$), on obtient la même chose en échangeant
+les rôles de $J-1$ et $J+1$. La donnée $R_i$ est calculée par le \emph{voisin}, avec son
+itéré $k$, sur la ligne globale $J$. Pour le côté haut de $\Omega_p$, cette ligne est la ligne
+locale $r-1$ de $\Omega_{p+1}$, qui envoie vers le bas
+\[
+  R_i = \alpha\,\frac{u^{(p+1)}[r][i]-u^{(p+1)}[r-2][i]}{2\Delta y}+\beta\,u^{(p+1)}[r-1][i],
+\]
+déjà multiplié par $2\Delta y/\alpha$, afin que la formule~\eqref{eq:smb} reste inchangée.
+Pour le côté bas de $\Omega_{p+1}$ (normale $-y$), $\Omega_p$ envoie vers le haut, avec
+$m=n_p-r$ :
+\[
+  R_i = \alpha\,\frac{u^{(p)}[m-1][i]-u^{(p)}[m+1][i]}{2\Delta y}+\beta\,u^{(p)}[m][i].
+\]
+Le calcul de $R$ utilise trois lignes consécutives du voisin, qui doivent être des inconnues
+de celui-ci : d'où la contrainte $r\ge 2$. Cette transmission a plusieurs conséquences.
+\begin{itemize}
+  \item Le coefficient $-2c_y$ de la ligne Robin, face au $-c_y$ de la ligne voisine, casse
+        la symétrie : $A_p$ n'est plus symétrique et le solveur local devient BiCGStab.
+        La matrice reste à diagonale strictement dominante dès que $\beta/\alpha\ge 0$, car
+        $1+2c_x+2c_y+2c_y\beta\Delta y/\alpha > 2c_x+2c_y$ ; elle est donc inversible.
+        Variante : multiplier les lignes Robin par $1/2$ rend $A_p$ de nouveau symétrique
+        définie positive, ce qui permet de garder le gradient conjugué.
+  \item La solution discrète globale, restreinte à chaque $\Omega_p$, est un point fixe de
+        l'itération. En effet, si $u_{p+1}=u_p$ sur les lignes $J-1$, $J$, $J+1$, la
+        relation~\eqref{eq:robin} redonne exactement $u_{i,J+1}=u^{(p+1)}_{i,J+1}$. Le choix
+        de $(\alpha,\beta)$ ne change donc pas la solution convergée, seulement la vitesse
+        de convergence de Schwarz.
+\end{itemize}
+
+\paragraph{c) Les coins.}
+\label{sec:coins}
+Trois types de coins peuvent apparaître (figure~\ref{fig:coins}). Leur traitement repose sur
+une même propriété : le stencil à 5 points n'a pas de couplage diagonal, donc un nœud de coin
+n'apparaît dans \emph{aucune} équation.
+
+\begin{enumerate}
+  \item \emph{Coins réels de $\Omega$} : les nœuds $(0,0)$, $(N_x+1,0)$, $(0,N_y+1)$ et
+        $(N_x+1,N_y+1)$, qui appartiennent à la fois à $\Gamma_0$ et à $\Gamma_1$. Dans le
+        cas~3, les données y sont incompatibles ($g=0$ et $h=1$) et la valeur au coin n'est
+        pas définie. Le nœud $(1,1)$ de $\Omega_0$ reçoit séparément $c_x\,h(0,y_1)$ de sa
+        gauche et $c_y\,g(x_1,0)$ d'en dessous : chaque donnée est prise sur son propre
+        bord et aucun arbitrage n'est nécessaire au coin. Les nœuds de coin ne sont ni
+        stockés ni écrits dans les fichiers de sortie. Dans les cas~1 et~2, $g$ et $h$
+        coïncident aux coins de toute façon.
+  \item \emph{Coins mixtes réel/fictif} : là où un bord artificiel $\Gamma_{p,p\pm1}$
+        rencontre $\Gamma_1$, c'est-à-dire aux nœuds $(0,\jp{p}+1)$, $(N_x+1,\jp{p}+1)$,
+        $(0,\jm{p}-1)$ et $(N_x+1,\jm{p}-1)$. Ces nœuds sont sur $\Gamma_1$ (la valeur $h$
+        y est connue), mais aucun stencil de $\Omega_p$ ne les utilise : les lignes
+        fantômes ne contiennent que les colonnes $i=1,\dots,N_x$. Le nœud d'angle
+        $(1,\jp{p})$ reçoit indépendamment $c_x\,h(0,y_{\jp{p}})$ (bord réel) et
+        $c_y\times$\texttt{bord\_haut}$_1$ (bord fictif). Il n'y a donc jamais de conflit
+        entre la condition physique et la condition de transmission. En Robin, la
+        condition~\eqref{eq:robin} ne porte que sur la dérivée normale à l'interface
+        ($\partial_y$). Elle est discrétisée colonne par colonne, donc la ligne
+        Robin~\eqref{eq:ligne-robin} garde en $i=1$ son terme $c_x\,h(0,y_J)$ au second
+        membre. De même, $R_i$ n'est calculé que pour $i=1,\dots,N_x$, à partir d'inconnues
+        du voisin, sans valeur de coin. Le nœud d'angle d'une ligne Robin a pour
+        coefficients : diagonale modifiée, $-c_x$ à droite, $-2c_y$ vers l'intérieur ; la
+        dominance diagonale est conservée.
+  \item \emph{Coins intérieurs (points de croisement)} : il n'y en a pas. Chaque interface
+        traverse tout le domaine et ne rencontre que $\Gamma_1$. Avec un découpage 2D, quatre
+        sous-domaines se rencontreraient en un même point. Les coins des zones de
+        recouvrement seraient alors partagés par jusqu'à quatre processus, et il faudrait
+        des échanges supplémentaires (ou un ordre d'échange précis) pour les données
+        d'angle. C'est une autre raison du choix des bandes.
+\end{enumerate}
+
+\begin{figure}[htbp]
+\centering
+\tikzset{
+  inc/.style={circle,fill=black,inner sep=0pt,minimum size=4.5pt},
+  ctr/.style={circle,fill=black,draw=black,inner sep=0pt,minimum size=7pt},
+  gam0/.style={rectangle,fill=blue!70!black,inner sep=0pt,minimum size=5.5pt},
+  gam1/.style={rectangle,fill=red!75!black,inner sep=0pt,minimum size=5.5pt},
+  coin/.style={cross out,draw=gray!80!black,very thick,inner sep=0pt,minimum size=6pt},
+  fant/.style={circle,draw=black,fill=white,thick,inner sep=0pt,minimum size=6pt},
+  elim/.style={circle,draw=gray,dashed,fill=white,inner sep=0pt,minimum size=6pt},
+  sten/.style={line width=1.4pt,orange!85!black},
+  coef/.style={font=\scriptsize,fill=white,inner sep=1pt},
+}
+\begin{subfigure}[t]{0.32\textwidth}
+\centering
+\begin{tikzpicture}[x=1.05cm,y=1.05cm]
+  \draw[thick,blue!70!black] (0,0) -- (2.6,0);
+  \draw[thick,red!75!black]  (0,0) -- (0,2.6);
+  \foreach \i in {1,2} \foreach \j in {1,2} \node[inc] at (\i,\j) {};
+  \foreach \i in {1,2} \node[gam0] at (\i,0) {};
+  \foreach \j in {1,2} \node[gam1] at (0,\j) {};
+  \node[coin] at (0,0) {};
+  \draw[sten] (1,1) -- (0,1) (1,1) -- (2,1) (1,1) -- (1,0) (1,1) -- (1,2);
+  \node[ctr] at (1,1) {};
+  \node[coef,above right] at (1.05,1.05) {$(1,1)$};
+  \node[font=\scriptsize,left=2pt] at (0,1) {$+c_x h(0,y_1)$};
+  \node[font=\scriptsize,below=3pt] at (1,0) {$+c_y g(x_1,0)$};
+  \node[font=\scriptsize,gray!60!black,below left=1pt] at (0,0) {non utilisé};
+  \node[font=\scriptsize,blue!70!black] at (2.35,-0.3) {$\Gamma_0$};
+  \node[font=\scriptsize,red!75!black] at (-0.3,2.4) {$\Gamma_1$};
+\end{tikzpicture}
+\caption{Coin réel de $\Omega$ (bas gauche de $\Omega_0$).}
+\end{subfigure}\hfill
+\begin{subfigure}[t]{0.32\textwidth}
+\centering
+\begin{tikzpicture}[x=1.05cm,y=1.05cm]
+  \draw[thick,dashed] (0,0) -- (2.6,0);
+  \draw[thick,red!75!black] (0,0) -- (0,2.6);
+  \foreach \i in {1,2} \foreach \j in {1,2} \node[inc] at (\i,\j) {};
+  \foreach \i in {1,2} \node[fant] at (\i,0) {};
+  \foreach \j in {1,2} \node[gam1] at (0,\j) {};
+  \node[coin] at (0,0) {};
+  \draw[sten] (1,1) -- (0,1) (1,1) -- (2,1) (1,1) -- (1,0) (1,1) -- (1,2);
+  \node[ctr] at (1,1) {};
+  \node[coef,above right] at (1.05,1.05) {$(1,\jm{p})$};
+  \node[font=\scriptsize,left=2pt] at (0,1) {$+c_x h(0,y_{\jm{p}})$};
+  \node[font=\scriptsize,below=3pt] at (1,0) {$+c_y\,u^{(p-1),k}_{1,\jm{p}-1}$};
+  \node[font=\scriptsize,gray!60!black,below left=1pt] at (0,0) {non utilisé};
+  \node[font=\scriptsize] at (2.55,0.25) {$\Gamma_{p,p-1}$};
+  \node[font=\scriptsize,red!75!black] at (-0.3,2.4) {$\Gamma_1$};
+\end{tikzpicture}
+\caption{Coin mixte, transmission de Dirichlet (bas gauche de $\Omega_p$, $p>0$).}
+\end{subfigure}\hfill
+\begin{subfigure}[t]{0.32\textwidth}
+\centering
+\begin{tikzpicture}[x=1.05cm,y=1.05cm]
+  \draw[thick,dashed] (0,0) -- (2.6,0);
+  \draw[thick,red!75!black] (0,0) -- (0,2.6);
+  \foreach \i in {1,2} \foreach \j in {1,2} \node[inc] at (\i,\j) {};
+  \foreach \i in {1,2} \node[elim] at (\i,0) {};
+  \foreach \j in {1,2} \node[gam1] at (0,\j) {};
+  \node[coin] at (0,0) {};
+  \draw[sten] (1,1) -- (0,1) (1,1) -- (2,1) (1,1) -- (1,2);
+  \draw[gray,dashed,thick] (1,1) -- (1,0);
+  \node[ctr] at (1,1) {};
+  \node[coef] at (1.5,1) {$-c_x$};
+  \node[coef] at (1,1.5) {$-2c_y$};
+  \node[font=\scriptsize,left=2pt] at (0,1) {$+c_x h(0,y_{J})$};
+  \node[font=\scriptsize,below=3pt] at (1,0) {$+c_y\frac{2\Delta y}{\alpha}R_1$};
+  \node[font=\scriptsize,gray!60!black,below left=1pt] at (0,0) {non utilisé};
+  \draw[-{Stealth},gray!70!black,thick] (1.25,0.05) to[bend right=40]
+        node[font=\scriptsize,right,align=left] {élimination\\\eqref{eq:robin}} (1.25,0.85);
+  \node[font=\scriptsize] at (2.55,0.25) {$\Gamma_{p,p-1}$};
+  \node[font=\scriptsize,red!75!black] at (-0.3,2.4) {$\Gamma_1$};
+\end{tikzpicture}
+\caption{Coin mixte, transmission de Robin : la ligne $J=\jm{p}$ porte la condition et le
+nœud fantôme est éliminé.}
+\end{subfigure}
+\caption{Stencil au nœud d'angle (en orange) dans les trois situations de coin. Le nœud de
+coin (croix grise) n'est jamais utilisé, car le stencil à 5 points n'a pas de couplage
+diagonal. Chaque voisin extérieur au sous-domaine passe au second membre avec sa propre
+donnée : $h$ à gauche ; $g$, la valeur du voisin ou la donnée de Robin en dessous.}
+\label{fig:coins}
+\end{figure}
+
+% -------------------------------------------------------------------------------------
+\subsubsection{Synthèse de la stratégie de parallélisme}
+
+\begin{itemize}
+  \item \emph{Modèle SPMD, sans donnée globale.} Chaque processus lit lui-même le fichier de
+        paramètres (petit, donc sans \texttt{MPI\_Bcast}) et construit son sous-domaine. Il
+        ne stocke que des vecteurs de taille $N_x n_p$ (solution, solution au pas
+        précédent, second membre, vecteurs de travail du solveur) et deux tableaux de bord
+        de taille $N_x$. Aucune matrice et aucun vecteur global n'existent : la mémoire par
+        processus décroît en $1/N_p$.
+  \item \emph{Deux niveaux de boucles.} La boucle en temps est externe. Au début de chaque pas
+        de temps, les bords réels sont mis à jour (données $g$ et $h$ à $t^{n+1}$). La
+        boucle de Schwarz est interne : à chaque itération, les bords fictifs sont mis à jour
+        par échange avec les voisins, puis les $N_p$ problèmes locaux~\eqref{eq:local} sont
+        résolus simultanément.
+  \item \emph{Communications limitées.} Une itération de Schwarz ne demande que l'échange de
+        deux lignes de $N_x$ réels avec chaque voisin (point à point), plus une réduction
+        globale (\texttt{MPI\_Allreduce}, maximum) pour le critère d'arrêt. Le volume
+        échangé est le même en Dirichlet et en Robin, car seule la ligne envoyée change.
+\end{itemize}
+Le déroulement précis de l'algorithme, les communications (variantes bloquante et non
+bloquante) et les critères d'arrêt sont détaillés à la question~3.3.
+
+\end{document}
