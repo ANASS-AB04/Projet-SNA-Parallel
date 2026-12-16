@@ -8,7 +8,7 @@
  * une ligne vide après chaque ligne j (format attendu par gnuplot pour pm3d). Pour le cas 3,
  * sans solution exacte, la 4e colonne vaut 0.
  * Tracé :
- *   gnuplot -p -e 'set pm3d map; splot for [f in system("ls resultats/sol_*.dat")] f u 1:2:3 w pm3d notitle'
+ *   gnuplot -p -e 'set pm3d map; splot for [f in system("ls ../resultats/sol_*.dat")] f u 1:2:3 w pm3d notitle'
  */
 #ifndef SORTIES_H
 #define SORTIES_H

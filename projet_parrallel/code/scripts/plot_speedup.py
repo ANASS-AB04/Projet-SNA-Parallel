@@ -11,8 +11,8 @@ Définitions (T = t_total, minimum sur les répétitions) :
     E_f(p) = T(1, N) / T(p, p N)    efficacité en scalabilité faible
 
 Usage :
-    python3 scripts/plot_speedup.py resultats/perf.csv --mode forte  --sortie resultats/figures
-    python3 scripts/plot_speedup.py resultats/perf.csv --mode faible --sortie resultats/figures
+    python3 scripts/plot_speedup.py ../resultats/perf.csv --mode forte  --sortie ../figures
+    python3 scripts/plot_speedup.py ../resultats/perf.csv --mode faible --sortie ../figures
 """
 
 

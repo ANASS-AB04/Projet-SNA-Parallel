@@ -6,7 +6,7 @@ projet_parrallel/code/test_echanges
 projet_parrallel/code/sequentiel
 
 # Sorties du code séquentiel (regénérées par make plots)
-projet_parrallel/code/resultats/sequentiel_cas*/
+projet_parrallel/resultats/sequentiel_cas*/
 *.o
 
 # Python

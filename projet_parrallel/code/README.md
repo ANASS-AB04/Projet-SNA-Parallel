@@ -60,20 +60,30 @@ make sequentiel
 ./sequentiel 2 200 1 1000      # arguments optionnels : N (Nx = Ny), dt, Tf
 ```
 
-Sorties dans `resultats/sequentiel_cas<cas>/` : `sol_0.dat` (solution finale, format `x y u u_exacte`, bords compris), `centre.dat` (`t u(centre)` à chaque pas) et, pour le cas 3, `instant_t<t>.dat` (un instantané par unité de temps sur la dernière période).
+Arborescence des sorties (à côté de `code/`, chemins indépendants du dossier courant) :
 
-Tracé des solutions (`scripts/plot_solutions.py`, figures dans `figures/`) :
+```
+projet_parrallel/
+├── code/        sources, Makefile, scripts
+├── resultats/   données écrites par les calculs (non versionnées pour le séquentiel)
+└── figures/     figures produites par les scripts (incluses dans le rapport)
+```
+
+Sorties dans `../resultats/sequentiel_cas<cas>/` : `sol_0.dat` (solution finale, format `x y u u_exacte`, bords compris), `centre.dat` (`t u(centre)` à chaque pas) et, pour le cas 3, `instant_t<t>.dat` (un instantané par unité de temps sur la dernière période).
+
+Tracé des solutions (`scripts/plot_solutions.py`, figures dans `../figures/`) :
 
 ```bash
 make plots                                      # ./sequentiel 1, 2, 3 puis tracé
+python3 scripts/plot_solutions.py               # tracé seul (depuis n'importe quel dossier)
 python3 scripts/plot_solutions.py --cas 3 --format pdf    # un seul cas, en PDF pour le rapport
 ```
 
 | Figure | Contenu |
 |---|---|
-| `figures/solution_cas1.png`, `figures/solution_cas2.png` | solution numérique, solution exacte, erreur \|u − u_ex\| |
-| `figures/solution_cas3_instantanes.png` | u à t = 5, 6, 7, 8 (dernière période), échelle commune et isolignes |
-| `figures/solution_cas3_centre.png` | u(centre) en fonction du temps : transitoire puis régime périodique |
+| `../figures/solution_cas1.png`, `figures/solution_cas2.png` | solution numérique, solution exacte, erreur \|u − u_ex\| |
+| `../figures/solution_cas3_instantanes.png` | u à t = 5, 6, 7, 8 (dernière période), échelle commune et isolignes |
+| `../figures/solution_cas3_centre.png` | u(centre) en fonction du temps : transitoire puis régime périodique |
 
 Sur le portable (4 cœurs physiques), au-delà de 4 processus il faut `mpirun --oversubscribe ...`. Les mesures de speed-up ne sont alors plus représentatives : à signaler dans le rapport.
 
@@ -94,12 +104,12 @@ Tous sont dans `params.dat`, commentés. Les principaux :
 
 ## Sorties
 
-- `resultats/sol_<rang>.dat` : solution finale, au format `x y u u_exacte`, sur les lignes propres du processus.
-- `resultats/instant_<n>_<rang>.dat` : instantanés, si `freq_sortie > 0`.
+- `../resultats/sol_<rang>.dat` : solution finale, au format `x y u u_exacte`, sur les lignes propres du processus.
+- `../resultats/instant_<n>_<rang>.dat` : instantanés, si `freq_sortie > 0`.
 - Tracé :
-  `gnuplot -p -e 'set pm3d map; splot for [f in system("ls resultats/sol_*.dat")] f u 1:2:3 w pm3d notitle'`
+  `gnuplot -p -e 'set pm3d map; splot for [f in system("ls ../resultats/sol_*.dat")] f u 1:2:3 w pm3d notitle'`
 - Cas 1 et 2 : une ligne `ERREUR cas=… Nx=… Ny=… np=… einf=… el2=…` est affichée sur la sortie standard.
-- `resultats/perf.csv` : une ligne par exécution (colonnes décrites dans `src/sorties.h`).
+- `../resultats/perf.csv` : une ligne par exécution (colonnes décrites dans `src/sorties.h`).
 
 ## Profilage (gprof)
 

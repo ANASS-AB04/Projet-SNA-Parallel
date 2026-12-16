@@ -41,5 +41,5 @@ comm_non_bloquante  0
 # --- Sorties ---
 # freq_sortie : instantané tous les freq_sortie pas de temps (0 = solution finale seulement)
 freq_sortie         0
-dossier_sortie      resultats
-fichier_perf        resultats/perf.csv
+dossier_sortie      ../resultats
+fichier_perf        ../resultats/perf.csv

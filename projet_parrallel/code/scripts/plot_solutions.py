@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """plot_solutions.py — Tracé des solutions du code séquentiel (./sequentiel 1 | 2 | 3).
 
+Arborescence (chemins par défaut, indépendants du dossier courant) :
+    projet_parrallel/code/scripts/plot_solutions.py   ce script
+    projet_parrallel/resultats/                       données (écrites par ./sequentiel)
+    projet_parrallel/figures/                         figures produites
+
 Fichiers lus dans <resultats>/sequentiel_cas<k>/ :
     sol_0.dat           solution finale, lignes « x y u u_exacte » (bords compris)
     instant_t<t>.dat    cas 3 : instantanés sur la dernière période (même format)
@@ -13,7 +18,7 @@ Figures produites dans <sortie>/ :
 
 Usage :
     python3 scripts/plot_solutions.py                       # tous les cas présents
-    python3 scripts/plot_solutions.py --cas 2 --sortie figures --format pdf
+    python3 scripts/plot_solutions.py --cas 2 --format pdf    # un seul cas, en PDF
 """
 import argparse
 import glob
@@ -33,6 +38,10 @@ BLEU = LinearSegmentedColormap.from_list(
     "bleu", ["#cce3fd", "#84b9f3", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"])
 ORANGE = LinearSegmentedColormap.from_list(
     "orange", ["#fde6d8", "#f9b48d", "#f47230", "#c9541a", "#8f3a10"])
+# Dossier projet_parrallel/ (parent de code/scripts/) : chemins par défaut indépendants du
+# dossier courant
+PROJET = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 TRAIT = "#2370cd"
 ENCRE = "#1f1f1f"
 ENCRE_SECONDAIRE = "#5c5c5c"
@@ -191,8 +200,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--cas", type=int, nargs="*", default=[1, 2, 3],
                         help="cas à tracer (défaut : 1 2 3, ceux qui ont été calculés)")
-    parser.add_argument("--resultats", default="resultats", help="dossier des résultats")
-    parser.add_argument("--sortie", default="figures", help="dossier des figures")
+    parser.add_argument("--resultats", default=os.path.join(PROJET, "resultats"),
+                        help="dossier des résultats (défaut : projet_parrallel/resultats)")
+    parser.add_argument("--sortie", default=os.path.join(PROJET, "figures"),
+                        help="dossier des figures (défaut : projet_parrallel/figures)")
     parser.add_argument("--format", default="png", choices=["png", "pdf", "svg"])
     args = parser.parse_args()
 

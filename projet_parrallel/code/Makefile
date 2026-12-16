@@ -3,7 +3,8 @@
 #
 #  make         version optimisée                    -> ./chaleur
 #  make sequentiel   code séquentiel de référence (gcc, sans MPI) -> ./sequentiel <cas 1|2|3> [N] [dt] [Tf]
-#  make plots   lance ./sequentiel 1, 2, 3 puis trace les solutions dans figures/
+#  make plots   lance ./sequentiel 1, 2, 3 puis trace les solutions
+#               (données : ../resultats/, figures : ../figures/, à côté de code/)
 #  make debug   -O0 -g + AddressSanitizer / UBSan    (lancer avec ASAN_OPTIONS=detect_leaks=0)
 #  make prof    instrumentation gprof (-pg)          (voir README : GMON_OUT_PREFIX)
 #  make test    lance scripts/valider.sh
@@ -55,12 +56,17 @@ test: $(EXE)
 test_echanges: tests/test_echanges.c build/decomposition.o build/schwarz.o
 	$(CC) $(CFLAGS) -Isrc $^ -o $@ $(LDLIBS)
 
+# Dossiers de sortie, à côté de code/ : projet_parrallel/resultats et projet_parrallel/figures.
+# Chemins absolus, déduits de l'emplacement de ce Makefile (indépendants du dossier courant).
+PROJET            := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))..)
+DOSSIER_RESULTATS := $(PROJET)/resultats
+
 # Code séquentiel de référence, autonome (gcc, sans MPI) : ./sequentiel 1 | 2 | 3
 CC_SEQ = gcc
-sequentiel: src/main_sequentiel.c
-	$(CC_SEQ) $(CFLAGS) $< -o $@ $(LDLIBS)
+sequentiel: src/main_sequentiel.c Makefile
+	$(CC_SEQ) $(CFLAGS) -DDOSSIER_RESULTATS='"$(DOSSIER_RESULTATS)"' $< -o $@ $(LDLIBS)
 
-# Calcul des trois cas en séquentiel puis tracé (scripts/plot_solutions.py -> figures/)
+# Calcul des trois cas en séquentiel puis tracé (scripts/plot_solutions.py -> ../figures/)
 plots: sequentiel
 	./sequentiel 1
 	./sequentiel 2

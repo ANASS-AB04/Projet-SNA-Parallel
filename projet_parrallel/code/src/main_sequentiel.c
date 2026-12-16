@@ -8,6 +8,13 @@
 #include <errno.h>
 #include <sys/stat.h>
 
+/* Dossier des résultats : projet_parrallel/resultats/ (à côté de code/). Le Makefile le passe en
+   chemin absolu (-DDOSSIER_RESULTATS=...), pour que ./sequentiel écrive au même endroit quel que
+   soit le dossier courant. Sans le Makefile, chemin relatif à code/. */
+#ifndef DOSSIER_RESULTATS
+#define DOSSIER_RESULTATS "../resultats"
+#endif
+
 typedef struct {
     int    cas;
     int    Nx, Ny;          /* inconnues intérieures                 */
@@ -278,13 +285,13 @@ int main(int argc, char **argv)
     if (!stationnaire && pas_prec==0)
         for (int k=0; k<n; k++) u_prec[k]=u[k];
 
-    // Fichiers de sortie : resultats/sequentiel_cas<cas>/
+    // Fichiers de sortie : DOSSIER_RESULTATS/sequentiel_cas<cas>/
     //   centre.dat          : « t u(centre) » à chaque pas de temps
     //   instant_t<t>.dat    : cas 3, un instantané par unité de temps sur la dernière période
     //   sol_0.dat           : solution finale
-    char dossier[128], fichier[192];
-    snprintf(dossier, sizeof dossier, "resultats/sequentiel_cas%d", pb.cas);
-    if (creer_dossier("resultats")!=0 || creer_dossier(dossier)!=0) return 1;
+    char dossier[1024], fichier[1100];
+    snprintf(dossier, sizeof dossier, "%s/sequentiel_cas%d", DOSSIER_RESULTATS, pb.cas);
+    if (creer_dossier(DOSSIER_RESULTATS)!=0 || creer_dossier(dossier)!=0) return 1;
     snprintf(fichier, sizeof fichier, "%s/centre.dat", dossier);
     FILE *fp_centre=fopen(fichier, "w");
     if (fp_centre==NULL){
