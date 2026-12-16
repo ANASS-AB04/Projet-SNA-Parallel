@@ -3,6 +3,10 @@ projet_parrallel/code/build/
 projet_parrallel/code/src/run
 projet_parrallel/code/chaleur
 projet_parrallel/code/test_echanges
+projet_parrallel/code/sequentiel
+
+# Sorties du code séquentiel (regénérées par make plots)
+projet_parrallel/code/resultats/sequentiel_cas*/
 *.o
 
 # Python

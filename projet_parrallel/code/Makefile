@@ -2,6 +2,8 @@
 #  Makefile — Chaleur 2D, décomposition de domaine de Schwarz additif (C + MPI)
 #
 #  make         version optimisée                    -> ./chaleur
+#  make sequentiel   code séquentiel de référence (gcc, sans MPI) -> ./sequentiel <cas 1|2|3> [N] [dt] [Tf]
+#  make plots   lance ./sequentiel 1, 2, 3 puis trace les solutions dans figures/
 #  make debug   -O0 -g + AddressSanitizer / UBSan    (lancer avec ASAN_OPTIONS=detect_leaks=0)
 #  make prof    instrumentation gprof (-pg)          (voir README : GMON_OUT_PREFIX)
 #  make test    lance scripts/valider.sh
@@ -20,7 +22,8 @@ LDLIBS = -lm
 
 CFLAGS_DEBUG = -std=gnu11 -O0 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined -fno-omit-frame-pointer
 
-SRC = $(wildcard src/*.c)
+# main_sequentiel.c a son propre main : il est compilé à part (cible sequentiel).
+SRC = $(filter-out src/main_sequentiel.c, $(wildcard src/*.c))
 HDR = $(wildcard src/*.h)
 OBJ = $(SRC:src/%.c=build/%.o)
 EXE = chaleur
@@ -52,7 +55,19 @@ test: $(EXE)
 test_echanges: tests/test_echanges.c build/decomposition.o build/schwarz.o
 	$(CC) $(CFLAGS) -Isrc $^ -o $@ $(LDLIBS)
 
-clean:
-	rm -rf build $(EXE) test_echanges gmon.out gmon.[0-9]*
+# Code séquentiel de référence, autonome (gcc, sans MPI) : ./sequentiel 1 | 2 | 3
+CC_SEQ = gcc
+sequentiel: src/main_sequentiel.c
+	$(CC_SEQ) $(CFLAGS) $< -o $@ $(LDLIBS)
 
-.PHONY: all debug prof test clean
+# Calcul des trois cas en séquentiel puis tracé (scripts/plot_solutions.py -> figures/)
+plots: sequentiel
+	./sequentiel 1
+	./sequentiel 2
+	./sequentiel 3
+	python3 scripts/plot_solutions.py
+
+clean:
+	rm -rf build $(EXE) sequentiel test_echanges gmon.out gmon.[0-9]*
+
+.PHONY: all debug prof test plots clean

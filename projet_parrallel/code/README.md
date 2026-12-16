@@ -50,6 +50,31 @@ mpirun -np 4 ./chaleur params.dat
 mpirun -np 4 ./chaleur params.dat cas=1 dt=1 Tf=1000 Nx=200 Ny=200    # surcharges cle=valeur
 ```
 
+Code séquentiel de référence (`src/main_sequentiel.c`, autonome, sans MPI) :
+
+```bash
+make sequentiel
+./sequentiel 1                 # cas 1 stationnaire  (erreur ≈ 1e-12 : schéma exact sur ce polynôme)
+./sequentiel 2                 # cas 2 stationnaire  (erreur en O(h²))
+./sequentiel 3                 # cas 3 périodique    (test max |u(Tf) − u(Tf−4)|)
+./sequentiel 2 200 1 1000      # arguments optionnels : N (Nx = Ny), dt, Tf
+```
+
+Sorties dans `resultats/sequentiel_cas<cas>/` : `sol_0.dat` (solution finale, format `x y u u_exacte`, bords compris), `centre.dat` (`t u(centre)` à chaque pas) et, pour le cas 3, `instant_t<t>.dat` (un instantané par unité de temps sur la dernière période).
+
+Tracé des solutions (`scripts/plot_solutions.py`, figures dans `figures/`) :
+
+```bash
+make plots                                      # ./sequentiel 1, 2, 3 puis tracé
+python3 scripts/plot_solutions.py --cas 3 --format pdf    # un seul cas, en PDF pour le rapport
+```
+
+| Figure | Contenu |
+|---|---|
+| `figures/solution_cas1.png`, `figures/solution_cas2.png` | solution numérique, solution exacte, erreur \|u − u_ex\| |
+| `figures/solution_cas3_instantanes.png` | u à t = 5, 6, 7, 8 (dernière période), échelle commune et isolignes |
+| `figures/solution_cas3_centre.png` | u(centre) en fonction du temps : transitoire puis régime périodique |
+
 Sur le portable (4 cœurs physiques), au-delà de 4 processus il faut `mpirun --oversubscribe ...`. Les mesures de speed-up ne sont alors plus représentatives : à signaler dans le rapport.
 
 ## Paramètres
@@ -91,6 +116,7 @@ gprof ./chaleur gmon.<pid> > profil.txt
 | `scripts/valider.sh` | cas 1 (erreur ≈ 0), cas 2 (ordre 2), GC contre BiCGStab, Np > 1 contre Np = 1 |
 | `scripts/run_speedup.sh` | campagne Np × tailles → CSV, plus relevé de l'environnement |
 | `scripts/plot_speedup.py` | speed-up, efficacité (scalabilité forte et faible), itérations de Schwarz |
+| `scripts/plot_solutions.py` | cartes des solutions du code séquentiel (cas 1, 2, 3) et évolution au centre |
 | `scripts/comparer_solutions.py` | écart max entre deux exécutions (validation du cas 3) |
 | `scripts/job_plafrim.sh` | gabarit de job SLURM |
 
