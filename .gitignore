@@ -2,6 +2,7 @@
 projet_parrallel/code/build/
 projet_parrallel/code/src/run
 projet_parrallel/code/chaleur
+projet_parrallel/code/test_echanges
 *.o
 
 # Python

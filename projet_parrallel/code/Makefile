@@ -5,6 +5,7 @@
 #  make debug   -O0 -g + AddressSanitizer / UBSan    (lancer avec ASAN_OPTIONS=detect_leaks=0)
 #  make prof    instrumentation gprof (-pg)          (voir README : GMON_OUT_PREFIX)
 #  make test    lance scripts/valider.sh
+#  make test_echanges   test des communications (mpirun -np <N> ./test_echanges)
 #  make clean   supprime build/, l'exécutable et les fichiers gmon
 #
 #  Après make debug ou make prof : make clean && make avant toute mesure de performance.
@@ -47,7 +48,11 @@ prof:
 test: $(EXE)
 	./scripts/valider.sh
 
+# Test des communications seules (decomposition + schwarz) : mpirun -np <N> ./test_echanges
+test_echanges: tests/test_echanges.c build/decomposition.o build/schwarz.o
+	$(CC) $(CFLAGS) -Isrc $^ -o $@ $(LDLIBS)
+
 clean:
-	rm -rf build $(EXE) gmon.out gmon.[0-9]*
+	rm -rf build $(EXE) test_echanges gmon.out gmon.[0-9]*
 
 .PHONY: all debug prof test clean

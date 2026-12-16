@@ -19,6 +19,12 @@
 \usepackage{caption,subcaption}
 \usepackage{tikz}
 \usetikzlibrary{arrows.meta,decorations.pathreplacing,shapes.misc,calc,babel}
+\usepackage{xcolor}
+\usepackage{listings}
+\lstset{language=C, basicstyle=\ttfamily\footnotesize, keywordstyle=\bfseries\color{blue!60!black},
+        commentstyle=\itshape\color{gray!70!black}, columns=fixed, basewidth=0.52em, frame=single,
+        framerule=0.3pt, rulecolor=\color{gray!60}, xleftmargin=4pt, xrightmargin=4pt,
+        aboveskip=6pt, belowskip=4pt, showstringspaces=false}
 \usepackage[hidelinks]{hyperref}
 
 \newcommand{\jm}[1]{j^{-}_{#1}}   % première ligne locale (recouvrement compris)
@@ -69,6 +75,7 @@ Le schéma ne couple un nœud qu'à ses quatre voisins horizontaux et verticaux 
 
 % -------------------------------------------------------------------------------------
 \subsubsection{Découpage en bandes horizontales et équilibrage de charge}
+\label{sec:bandes}
 
 \paragraph{Choix d'un découpage 1D.}
 Le domaine est découpé en $N_p$ bandes horizontales $\Omega_0,\dots,\Omega_{N_p-1}$
@@ -576,5 +583,243 @@ donnée : $h$ à gauche ; $g$, la valeur du voisin ou la donnée de Robin en des
 \end{itemize}
 Le déroulement précis de l'algorithme, les communications (variantes bloquante et non
 bloquante) et les critères d'arrêt sont détaillés à la question~3.3.
+
+% =====================================================================================
+\subsection{Algorithme de résolution}
+\label{sec:algo}
+
+Cette section décrit le déroulement de la méthode de Schwarz additive. Le point (a), les
+conditions aux bords utilisées pour les sous-domaines, est traité au §\,\ref{sec:bords}.
+
+% (a) : voir §3.2.5
+\setcounter{subsubsection}{1}
+% -------------------------------------------------------------------------------------
+\subsubsection{Communications nécessaires à la résolution}
+\label{sec:comms}
+
+\paragraph{Inventaire.}
+Le tableau~\ref{tab:comms} recense toutes les communications du code, classées selon la boucle
+où elles ont lieu. Une seule opération se répète souvent et porte des données : l'échange des
+données d'interface entre voisins, une fois par itération de Schwarz. Tout le reste est soit
+absent (bords réels, résolution locale), soit une réduction d'un seul réel.
+
+\begin{table}[htbp]
+\centering\small
+\renewcommand{\arraystretch}{1.2}
+\begin{tabular}{@{}>{\raggedright}p{3.4cm} >{\raggedright}p{4.6cm} >{\raggedright}p{4.2cm} p{2.6cm}@{}}
+\toprule
+Moment & Rôle & Appel MPI & Volume \\
+\midrule
+Initialisation & topologie, voisins & \texttt{MPI\_Cart\_create}, \texttt{MPI\_Cart\_shift} & -- \\
+Chaque pas de temps & bords réels $g$, $h$ & aucun (calcul local) & 0 \\
+Chaque itération de Schwarz & données d'interface (bords fictifs) &
+  \texttt{MPI\_Sendrecv} ou \texttt{MPI\_Isend}/\texttt{MPI\_Irecv} & $N_x$ réels par sens et par voisin \\
+Chaque itération de Schwarz & critère d'arrêt de Schwarz & \texttt{MPI\_Allreduce} (\texttt{MPI\_MAX}) & 1 réel \\
+Résolution locale & GC ou BiCGStab & aucun & 0 \\
+Chaque pas de temps (cas 1 et 2) & critère d'état stationnaire & \texttt{MPI\_Allreduce} (\texttt{MPI\_MAX}) & 1 réel \\
+Fin du calcul & erreurs, bilan de performance & \texttt{MPI\_Allreduce}, \texttt{MPI\_Reduce} & quelques réels \\
+\bottomrule
+\end{tabular}
+\caption{Communications du code, de la plus rare à la plus fréquente puis en fin de calcul.}
+\label{tab:comms}
+\end{table}
+
+Trois absences sont des choix délibérés.
+\begin{itemize}
+  \item \emph{Pas de diffusion des paramètres.} Chaque processus lit lui-même le petit fichier
+        \texttt{params.dat} : aucun \texttt{MPI\_Bcast} n'est nécessaire.
+  \item \emph{Pas de communication dans le solveur.} Chaque sous-domaine résout son propre
+        système : les produits scalaires et les normes du gradient conjugué ou de BiCGStab
+        sont locaux. Dans le gradient conjugué global du code éléments finis (Partie~I),
+        chaque produit scalaire demande au contraire un \texttt{MPI\_Allreduce}, donc
+        plusieurs réductions par itération du solveur. Ici, le nombre de communications ne
+        dépend pas du nombre d'itérations du solveur local.
+  \item \emph{Pas de rassemblement de la solution.} Chaque processus écrit ses lignes propres
+        dans son propre fichier \texttt{sol\_<rang>.dat} : aucun \texttt{MPI\_Gather} vers
+        le rang~0.
+\end{itemize}
+
+\paragraph{Contenu des messages.}
+Un message contient toujours $N_x$ réels, soit $8N_x$ octets : une valeur par colonne de
+l'interface.
+\begin{itemize}
+  \item \emph{Transmission de Dirichlet.} Le processus envoie vers le bas sa ligne locale $r$
+        et vers le haut sa ligne locale $n_p-1-r$ (§\,\ref{sec:recouvrement}). Ces lignes sont
+        contiguës en mémoire : on les envoie directement depuis le vecteur solution
+        (\texttt{\&u[r*nx]}), sans copie ni type dérivé.
+  \item \emph{Transmission de Robin.} L'émetteur calcule la donnée $\frac{2\Delta y}{\alpha}R_i$
+        dans un tampon, à partir de trois de ses lignes ; vers le bas, par exemple :
+        $\frac{2\Delta y}{\alpha}R_i=(u[r][i]-u[r-2][i])+\frac{2\Delta y\,\beta}{\alpha}\,u[r-1][i]$.
+        C'est forcément l'émetteur qui fait ce calcul : la ligne $J+1$, nécessaire à la
+        dérivée centrée, n'existe pas chez le récepteur. Le récepteur n'a plus qu'à ajouter
+        $c_y\times$\texttt{bord}$_i$ à son second membre, exactement comme en Dirichlet.
+\end{itemize}
+
+\begin{figure}[htbp]
+\centering
+\tikzset{
+  ligne/.style={gray!60, thin},
+  msgb/.style={-{Stealth[length=4pt]}, thick, blue!70!black},
+  msgh/.style={-{Stealth[length=4pt]}, thick, red!70!black},
+  calc/.style={fill=gray!20, draw=gray!60, rounded corners=1pt},
+  red/.style={fill=orange!25, draw=orange!70!black, rounded corners=2pt},
+}
+\begin{subfigure}[t]{0.49\textwidth}
+\centering
+\begin{tikzpicture}[x=1.05cm,y=0.72cm]
+  \foreach \p in {0,...,3} {
+    \draw[ligne] (0,\p) -- (6.2,\p);
+    \node[left,font=\scriptsize] at (0,\p) {rang \p};
+  }
+  % phase 1 : vers le bas
+  \foreach \p in {1,2,3} \draw[msgb] (0.25,\p) -- (1.05,\p-1);
+  \node[font=\scriptsize,blue!70!black] at (0.65,3.45) {phase 1};
+  % phase 2 : vers le haut
+  \foreach \p in {0,1,2} \draw[msgh] (1.35,\p) -- (2.15,\p+1);
+  \node[font=\scriptsize,red!70!black] at (1.75,3.45) {phase 2};
+  % résolution locale
+  \foreach \p in {0,...,3} \draw[calc] (2.4,\p-0.17) rectangle (4.9,\p+0.17);
+  \node[font=\scriptsize] at (3.65,3.45) {résolution locale};
+  % réduction globale
+  \draw[red] (5.1,-0.3) rectangle (5.6,3.3);
+  \node[font=\scriptsize,rotate=90] at (5.35,1.5) {\texttt{MPI\_Allreduce}};
+  \draw[-{Stealth[length=4pt]}] (0,-0.75) -- (6.2,-0.75) node[below left,font=\scriptsize] {temps};
+\end{tikzpicture}
+\caption{Bloquante : deux \texttt{MPI\_Sendrecv} successifs.}
+\end{subfigure}\hfill
+\begin{subfigure}[t]{0.49\textwidth}
+\centering
+\begin{tikzpicture}[x=1.05cm,y=0.72cm]
+  \foreach \p in {0,...,3} {
+    \draw[ligne] (0,\p) -- (6.2,\p);
+    \node[left,font=\scriptsize] at (0,\p) {rang \p};
+    \node[circle,draw,fill=white,inner sep=0pt,minimum size=4pt] at (0.15,\p) {};
+    \draw[very thick] (1.25,\p-0.2) -- (1.25,\p+0.2);
+  }
+  \node[font=\scriptsize,align=center] at (0.2,-0.55) {\texttt{Irecv}\\\texttt{Isend}};
+  \node[font=\scriptsize] at (1.45,-0.42) {\texttt{Waitall}};
+  % envois simultanés dans les deux sens
+  \foreach \p in {1,2,3} \draw[msgb] (0.3,\p) -- (1.1,\p-1);
+  \foreach \p in {0,1,2} \draw[msgh] (0.3,\p) -- (1.1,\p+1);
+  % résolution locale
+  \foreach \p in {0,...,3} \draw[calc] (1.5,\p-0.17) rectangle (4.0,\p+0.17);
+  \node[font=\scriptsize] at (2.75,3.45) {résolution locale};
+  % réduction globale
+  \draw[red] (4.2,-0.3) rectangle (4.7,3.3);
+  \node[font=\scriptsize,rotate=90] at (4.45,1.5) {\texttt{MPI\_Allreduce}};
+  \draw[-{Stealth[length=4pt]}] (0,-0.75) -- (6.2,-0.75) node[below left,font=\scriptsize] {temps};
+\end{tikzpicture}
+\caption{Non bloquante : \texttt{Irecv}, \texttt{Isend}, puis \texttt{Waitall}.}
+\end{subfigure}
+\caption{Déroulement d'une itération de Schwarz sur $4$ processus (diagramme de séquence,
+rang~0 en bas comme dans la figure~\ref{fig:decoupage}). En bleu, les messages vers le voisin du
+bas ; en rouge, vers le voisin du haut. Les envois vers \texttt{MPI\_PROC\_NULL} (rang~0 vers le
+bas, rang~3 vers le haut) ne sont pas dessinés : ils ne font rien. La réduction globale
+synchronise tous les processus à la fin de chaque itération.}
+\label{fig:sequence}
+\end{figure}
+
+\paragraph{Variante bloquante.}
+L'échange se fait en deux phases, chacune réalisée par un \texttt{MPI\_Sendrecv}
+(figure~\ref{fig:sequence}a).
+\begin{itemize}
+  \item \emph{Phase~1, vers le bas.} Chaque processus envoie à \texttt{voisin\_bas} et reçoit
+        de \texttt{voisin\_haut}, dans \texttt{bord\_haut}. Tous les processus font le même
+        appel en même temps : l'envoi de $p$ vers $p-1$ correspond exactement à la réception
+        que $p-1$ attend de son voisin du haut.
+  \item \emph{Phase~2, vers le haut.} C'est le symétrique : envoi à \texttt{voisin\_haut},
+        réception de \texttt{voisin\_bas} dans \texttt{bord\_bas}.
+\end{itemize}
+\texttt{MPI\_Sendrecv} laisse la bibliothèque mener l'envoi et la réception ensemble : il ne
+peut pas y avoir d'interblocage. Ce ne serait pas le cas avec un \texttt{MPI\_Send} suivi d'un
+\texttt{MPI\_Recv}. Au-delà du seuil « eager » (souvent quelques kilo-octets ; une ligne de
+$N_x=1000$ réels fait déjà $8$~ko), \texttt{MPI\_Send} ne rend la main qu'une fois la réception
+correspondante postée. Le processus $p$ attendrait alors que $p-1$ ait fini son propre envoi,
+qui attend $p-2$, et ainsi de suite jusqu'au rang~0. Dans notre chaîne non périodique, cela se
+débloque à partir du rang~0, mais l'échange est \emph{sérialisé} : il coûte $N_p$ latences au
+lieu d'une. Dans une topologie périodique, ce serait un interblocage.
+
+Aux extrémités, le voisin manquant vaut \texttt{MPI\_PROC\_NULL}. En phase~1, le rang~0 envoie
+« vers \texttt{MPI\_PROC\_NULL} », ce qui ne fait rien. Le rang $N_p-1$ reçoit « depuis
+\texttt{MPI\_PROC\_NULL} », ce qui laisse \texttt{bord\_haut} intact : il contient toujours la
+donnée physique $g$. Le même code s'exécute donc sur tous les rangs, sans test sur la position
+du sous-domaine.
+
+\paragraph{Variante non bloquante.}
+Chaque processus poste d'abord ses deux réceptions (\texttt{MPI\_Irecv}), puis ses deux envois
+(\texttt{MPI\_Isend}), et attend les quatre requêtes avec un seul \texttt{MPI\_Waitall}.
+Les quatre transferts avancent alors en même temps, sans ordre entre les deux sens
+(figure~\ref{fig:sequence}b).
+\begin{itemize}
+  \item Poster les réceptions en premier permet aux messages d'arriver directement dans
+        \texttt{bord\_bas} et \texttt{bord\_haut}, sans copie intermédiaire dans un tampon
+        interne de MPI.
+  \item Entre l'appel et \texttt{MPI\_Waitall}, il est interdit de modifier les données
+        envoyées (lignes de $u$ ou tampons Robin) et de lire \texttt{bord\_bas} et
+        \texttt{bord\_haut}. C'est le cas ici, puisque l'échange précède la construction du
+        second membre.
+  \item Les deux sens ont des étiquettes distinctes (\texttt{TAG\_BAS}, \texttt{TAG\_HAUT}).
+        Dans notre chaîne, la source suffirait à distinguer les deux messages reçus. Les
+        étiquettes rendent cependant le code robuste à un cas où les deux voisins seraient
+        le même processus (topologie périodique avec $N_p=2$).
+\end{itemize}
+L'intérêt classique du non bloquant est de recouvrir les communications par du calcul. Ici,
+la résolution locale a besoin des données d'interface : seule la partie du second membre qui
+ne dépend pas des bords fictifs ($u^n+\Delta t\,f$ et les termes en $h$) pourrait se calculer
+pendant les transferts. Le gain attendu est donc faible ; la comparaison des deux variantes
+est mesurée à la question~3.4.
+
+
+
+\medskip
+\noindent\begin{minipage}{\linewidth}
+\paragraph{Extrait du code.}
+Les deux variantes de \texttt{schwarz.c} :
+\begin{lstlisting}
+/* Variante bloquante */
+MPI_Sendrecv(envoi_bas,  nx, MPI_DOUBLE, sd->voisin_bas,  TAG_BAS,     /* phase 1 */
+             bord_haut,  nx, MPI_DOUBLE, sd->voisin_haut, TAG_BAS,  sd->comm, MPI_STATUS_IGNORE);
+MPI_Sendrecv(envoi_haut, nx, MPI_DOUBLE, sd->voisin_haut, TAG_HAUT,    /* phase 2 */
+             bord_bas,   nx, MPI_DOUBLE, sd->voisin_bas,  TAG_HAUT, sd->comm, MPI_STATUS_IGNORE);
+
+/* Variante non bloquante */
+MPI_Irecv(bord_haut,  nx, MPI_DOUBLE, sd->voisin_haut, TAG_BAS,  sd->comm, &req[0]);
+MPI_Irecv(bord_bas,   nx, MPI_DOUBLE, sd->voisin_bas,  TAG_HAUT, sd->comm, &req[1]);
+MPI_Isend(envoi_bas,  nx, MPI_DOUBLE, sd->voisin_bas,  TAG_BAS,  sd->comm, &req[2]);
+MPI_Isend(envoi_haut, nx, MPI_DOUBLE, sd->voisin_haut, TAG_HAUT, sd->comm, &req[3]);
+MPI_Waitall(4, req, MPI_STATUSES_IGNORE);
+\end{lstlisting}
+\end{minipage}
+
+En Dirichlet, \texttt{envoi\_bas} et \texttt{envoi\_haut} pointent directement sur les lignes
+$r$ et $n_p-1-r$ de $u$ ; en Robin, sur les tampons remplis juste avant. Le temps passé dans
+l'échange est cumulé dans le chronomètre \texttt{comm}, et celui de la réduction dans
+\texttt{reduction} : ces deux mesures serviront à l'analyse des performances (question~3.4).
+
+\paragraph{Volume et synchronisation.}
+À chaque itération de Schwarz, un processus envoie au plus deux messages de $8N_x$ octets et en
+reçoit au plus deux ; l'ensemble des processus échange $2(N_p-1)$ messages. S'y ajoute la
+réduction d'un réel, dont le coût croît comme $\log_2 N_p$ latences. Avec une latence
+$\lambda$ et un débit $B$, le coût de communication par processus et par itération est donc
+d'environ
+\[
+  T_{\mathrm{comm}} \approx 2\Bigl(\lambda+\frac{8N_x}{B}\Bigr) + \lambda\,\log_2 N_p ,
+\]
+quasiment indépendant de $N_p$, alors que le calcul local décroît comme $N_xN_y/N_p$. Le
+rapport communication/calcul augmente donc avec $N_p$, ce qui limitera le speed-up en
+scalabilité forte. De plus, le nombre d'itérations de Schwarz, et donc le nombre d'échanges,
+augmente lui aussi avec $N_p$.
+
+La réduction est un point de synchronisation globale à chaque itération : tous les processus
+attendent le plus lent. Trois sources de déséquilibre existent.
+\begin{itemize}
+  \item Le nombre de lignes propres varie d'au plus une ligne (§\,\ref{sec:bandes}).
+  \item Le recouvrement n'étend les rangs extrêmes que d'un côté : environ $q+r/2$ lignes
+        locales, contre $q+r$ pour les rangs intérieurs.
+  \item Le nombre d'itérations du solveur local peut différer d'un sous-domaine à l'autre.
+\end{itemize}
+Ces attentes ne se voient pas dans le temps de résolution : elles s'ajoutent aux temps
+mesurés \texttt{comm} et \texttt{reduction}, puisque le processus rapide attend dans
+\texttt{MPI\_Sendrecv}, \texttt{MPI\_Waitall} ou \texttt{MPI\_Allreduce}.
 
 \end{document}
