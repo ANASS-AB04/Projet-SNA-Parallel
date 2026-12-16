@@ -69,7 +69,7 @@ projet_parrallel/
 └── figures/     figures produites par les scripts (incluses dans le rapport)
 ```
 
-Sorties dans `../resultats/sequentiel_cas<cas>/` : `sol_0.dat` (solution finale, format `x y u u_exacte`, bords compris), `centre.dat` (`t u(centre)` à chaque pas) et, pour le cas 3, `instant_t<t>.dat` (un instantané par unité de temps sur la dernière période).
+Sorties dans `../resultats/sequentiel_cas<cas>/` : `sol_0.dat` (tout le champ final, format `x y u u_exacte`, bords compris) ; pour le cas 3 en plus, `centre.dat` (`t u(centre)` à chaque pas) et `instant_t<t>.dat` (un instantané par unité de temps sur la dernière période).
 
 Tracé des solutions (`scripts/plot_solutions.py`, figures dans `../figures/`) :
 
