@@ -43,8 +43,7 @@ int gradient_conjugue(const Operateur *op, const double *b, double *x,
 
 /*
  * BiCGStab (A_loc non symétrique : transmission Robin). Même contrat que gradient_conjugue.
- * Gérer les « breakdowns » : |rho| ou |omega| quasi nuls -> arrêt avec avertissement.
- * Algorithme : voir TP_SCHWARZ_ALTERNE_ROBIN/code/mod_bicgstab.f90.
+ * Breakdown (|rho| ou |omega| quasi nuls) : arrêt avec avertissement.
  */
 int bicgstab(const Operateur *op, const double *b, double *x,
              double tol, int itmax, Travail *w);

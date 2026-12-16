@@ -1,8 +1,6 @@
 /*
  * chrono.h — Mesures de performance : temps et compteurs cumulés d'un processus.
  *
- * Pas de fonction à écrire : tout se fait avec MPI_Wtime().
- *
  *     Chronos c = {0};                 // tous les champs à zéro
  *     double t0 = MPI_Wtime();
  *     ...                              // phase mesurée (ex. résolution locale)

@@ -57,21 +57,19 @@ void charge(int me, int n, int np, int *debut, int *fin);
  *   4. extension de r = p->recouvrement lignes (voir l'en-tête) -> j_debut, j_fin ;
  *   5. nx, ny_loc, n_loc, dx, dy.
  * Contrôles : ny_loc >= 3, et r < nombre de lignes propres du plus petit sous-domaine.
- * Avec Np = 1 : un seul sous-domaine = tout le domaine, aucun voisin (à faire marcher en premier).
+ * Avec Np = 1 : un seul sous-domaine = tout le domaine, aucun voisin.
  * Retour : 0 si tout va bien, non nul sinon.
  */
 int decomposition_construire(const Params *p, MPI_Comm comm_monde, SousDomaine *sd);
 
 /*
  * Indice local k du point de coordonnées GLOBALES (i, j), avec i = 1..Nx et j = j_debut..j_fin.
- * Dans les boucles critiques (produit matrice-vecteur), calculer k directement.
  */
 int indice_local(const SousDomaine *sd, int i, int j);
 
 /*
  * Affiche, pour chaque rang (dans l'ordre des rangs : boucle + MPI_Barrier) :
  * rang, voisins, [j_debut, j_fin], [j_debut_propre, j_fin_propre], ny_loc.
- * Sert à tester le découpage.
  */
 void decomposition_afficher(const SousDomaine *sd);
 

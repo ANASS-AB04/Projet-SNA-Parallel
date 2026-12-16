@@ -5,7 +5,7 @@
  *      u = g             sur Γ0
  *      u = h             sur Γ1
  *
- * HYPOTHÈSE, déduite de la figure de l'énoncé (à confirmer avec l'enseignant) :
+ * Bords (d'après la figure de l'énoncé) :
  *      Γ0 = bords bas (y = 0) et haut (y = Ly)      -> g
  *      Γ1 = bords gauche (x = 0) et droit (x = Lx)  -> h
  * Seul le cas 3 dépend de ce choix (g = 0, h = 1).

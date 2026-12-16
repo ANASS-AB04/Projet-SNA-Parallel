@@ -30,15 +30,11 @@
  *
  * MPI_PROC_NULL rend sans effet les envois et réceptions vers un bord physique : une réception
  * depuis MPI_PROC_NULL ne modifie pas le tampon, donc les valeurs g de probleme_bords_physiques()
- * sont conservées sans cas particulier à coder.
+ * sont conservées.
  *
  * Deux variantes à comparer dans le rapport (aspects bloquants / non bloquants) :
  *   - bloquante     : 2 x MPI_Sendrecv (vers le bas, puis vers le haut), sans interblocage ;
  *   - non bloquante : 2 MPI_Irecv + 2 MPI_Isend + MPI_Waitall.
- * Utiliser deux étiquettes (tags) différentes pour les deux sens.
- *
- * Fonctions internes conseillées (static dans schwarz.c) :
- *   preparer_robin(...), echanger_bloquant(...), echanger_non_bloquant(...).
  */
 #ifndef SCHWARZ_H
 #define SCHWARZ_H
